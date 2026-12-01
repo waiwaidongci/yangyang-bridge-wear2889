@@ -10,6 +10,32 @@ from src.models import audit, datasets, runs
 logger = logging.getLogger(__name__)
 
 
+def build_report(job, rows):
+    """根据作业参数与观测行构建磨耗报告；输入问题以 ValueError 抛出。"""
+    parameters = Parameters.model_validate(job["parameters"])
+    result = algorithm.evaluate(rows, parameters)
+    records = result["records"]
+    if not records or any(set(record) != set(records[0]) for record in records):
+        raise ValueError("Calculation returned inconsistent output rows.")
+    report = {
+        "dataset_sha256": job.get("dataset_checksum") or _checksum(rows),
+        "observations": len(rows),
+        "metrics": result["metrics"],
+        "diagnostics": result["diagnostics"],
+        "handoff": decision.handoff(result),
+        "artifact": {"columns": list(records[0]), "records": records},
+    }
+    json.dumps(report, allow_nan=False)
+    return report
+
+
+def _checksum(rows):
+    import hashlib
+    return hashlib.sha256(
+        json.dumps(rows, sort_keys=True, separators=(",", ":"), allow_nan=False).encode(),
+    ).hexdigest()
+
+
 def process_one():
     with pool.connection() as conn:
         job = runs.claim(conn)
@@ -19,20 +45,7 @@ def process_one():
     report = None
     failure = None
     try:
-        parameters = Parameters.model_validate(job["parameters"])
-        result = algorithm.evaluate(dataset["rows"], parameters)
-        records = result["records"]
-        if not records or any(set(record) != set(records[0]) for record in records):
-            raise ValueError("Calculation returned inconsistent output rows.")
-        report = {
-            "dataset_sha256": dataset["checksum"],
-            "observations": dataset["row_count"],
-            "metrics": result["metrics"],
-            "diagnostics": result["diagnostics"],
-            "handoff": decision.handoff(result),
-            "artifact": {"columns": list(records[0]), "records": records},
-        }
-        json.dumps(report, allow_nan=False)
+        report = build_report({**job, "dataset_checksum": dataset["checksum"]}, dataset["rows"])
     except ValueError as error:
         failure = str(error)[:300]
         report = None
